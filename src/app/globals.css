@@ -72,9 +72,9 @@ body {
 }
 
 /* Inventor table: on a sufficiently vertical (narrow / portrait) viewport, stop the
-   horizontal scroll and stack each row as a card, so the action buttons sit BELOW the
-   name, location and patents. Tighter cell padding closes the gaps between the stacked
-   columns in this vertical orientation. */
+   horizontal scroll and lay each row out as a card — the inventor's name sits top-left,
+   the patents block in the top-right column, the location under the name, and the action
+   buttons across the bottom. Tight gaps keep the stacked columns close together. */
 @media (max-width: 639px) {
   .inv-table,
   .inv-table tbody {
@@ -85,12 +85,34 @@ body {
     display: none;
   }
   .inv-table tr {
-    display: block;
-    padding: 0.375rem 0.25rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "name patents"
+      "loc  patents"
+      "actions actions";
+    align-items: start;
+    gap: 0.125rem 0.75rem;
+    padding: 0.5rem 0.625rem;
   }
   .inv-table td {
     display: block;
     width: auto;
-    padding: 0.125rem 0.5rem;
+    padding: 0.0625rem 0;
+  }
+  .inv-table td[data-col="inventor"] {
+    grid-area: name;
+  }
+  .inv-table td[data-col="location"] {
+    grid-area: loc;
+  }
+  .inv-table td[data-col="patents"] {
+    grid-area: patents;
+    justify-self: end;
+    text-align: right;
+  }
+  .inv-table td[data-col="actions"] {
+    grid-area: actions;
+    margin-top: 0.25rem;
   }
 }

@@ -12,12 +12,20 @@ import type {
   SearchResponse,
 } from "@/lib/patent-ledger/types";
 import { employerFromAssignee } from "@/lib/patent-ledger/company";
+import seedResult from "./seed-result.json";
 
 /* ───────────────────────── constants ───────────────────────── */
 
 const SETTINGS_KEY = "patent-ledger:settings:v1";
 const LEDGER_KEY = "patent-ledger:ledger:v1";
 const RESULT_KEY = "patent-ledger:lastSearch:v1";
+
+/**
+ * Baked snapshot of the default search ("RF AND dielectric AND waveguide", filed 1990+, the two
+ * dielectric-waveguide CPC presets). It lets a brand-new browser show results instantly, with no
+ * round-trip; a user's own last search, when present, overrides it from localStorage on load.
+ */
+const SEED_RESULT = seedResult as unknown as SearchResponse;
 
 interface Settings {
   keys: LedgerKeys;
@@ -143,7 +151,6 @@ const btnGhost = "text-xs font-medium text-muted underline-offset-2 hover:text-i
 const btnAction =
   "inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold text-white shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40";
 const btnLinkedIn = `${btnAction} bg-[#0a66c2] hover:bg-[#004182]`;
-const btnXray = `${btnAction} bg-emerald-600 hover:bg-emerald-700`;
 const btnEnrich = `${btnAction} bg-amber-500 hover:bg-amber-600`;
 const btnLedger = `${btnAction} bg-red-600 hover:bg-red-700`;
 
@@ -170,7 +177,7 @@ export default function PatentLedgerClient() {
   // results
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [result, setResult] = useState<SearchResponse | null>(null);
+  const [result, setResult] = useState<SearchResponse | null>(SEED_RESULT);
   const [tab, setTab] = useState<"inventors" | "patents" | "ledger">("inventors");
   const [enrich, setEnrich] = useState<Record<string, EnrichState>>({});
   const [bulkCount, setBulkCount] = useState(10);
@@ -265,15 +272,6 @@ export default function PatentLedgerClient() {
       setSearching(false);
     }
   }, [query, mode, cpcPrefixes, assignee, dateFrom, dateTo, size, source, headers]);
-
-  // First visit with nothing remembered: run the default search once so the starting page
-  // already shows results. Later visits restore the remembered results instead of re-fetching.
-  const autoSearched = useRef(false);
-  useEffect(() => {
-    if (!hydrated || autoSearched.current) return;
-    autoSearched.current = true;
-    if (!result) void runSearch();
-  }, [hydrated, result, runSearch]);
 
   /* ── enrich one ── */
   const enrichOne = useCallback(
@@ -960,15 +958,15 @@ function InventorRow({
 
   return (
     <tr className="align-top transition-colors hover:bg-sunken/60">
-      <td className="px-4 py-3">
+      <td className="px-4 py-3" data-col="inventor">
         <div className="font-medium text-ink">{inv.fullName}</div>
         <div className="mt-0.5 text-xs text-muted">
           {inv.assignee || "No assignee"}
           {inv.assignees.length > 1 && <span className="text-faint"> +{inv.assignees.length - 1}</span>}
         </div>
       </td>
-      {showLocation && <td className="px-4 py-3 text-xs text-muted">{[inv.city, inv.state, inv.country].filter(Boolean).join(", ") || "—"}</td>}
-      <td className="px-4 py-3 text-xs">
+      {showLocation && <td className="px-4 py-3 text-xs text-muted" data-col="location">{[inv.city, inv.state, inv.country].filter(Boolean).join(", ") || "—"}</td>}
+      <td className="px-4 py-3 text-xs" data-col="patents">
         <button type="button" onClick={() => setOpen((o) => !o)} className="tabular font-medium text-accent hover:underline" aria-expanded={open}>
           {inv.patentCount} patent{inv.patentCount === 1 ? "" : "s"} {open ? "▴" : "▾"}
         </button>
@@ -988,18 +986,32 @@ function InventorRow({
           </ul>
         )}
       </td>
-      <td className="px-4 py-3">
+      <td className="px-4 py-3" data-col="actions">
         <div className="flex flex-wrap items-center gap-1.5">
-          <a href={manualSearch} target="_blank" rel="noreferrer" className={btnLinkedIn} title="Open a LinkedIn people search for this inventor">
+          <a href={xraySearch} target="_blank" rel="noreferrer" className={btnLinkedIn} title="LinkedIn X-ray search (site:linkedin.com) for this inventor">
             <LinkedInIcon />
             LinkedIn
           </a>
-          <a href={xraySearch} target="_blank" rel="noreferrer" className={btnXray} title="Broad site:linkedin.com X-ray search">
-            X-ray
-          </a>
-          {(!state || state.status === "idle") && (
-            <button type="button" disabled={!canEnrich} onClick={onEnrich} className={btnEnrich} title="Look up a LinkedIn profile with the enrichment providers">
-              Enrich
+          <button
+            type="button"
+            disabled={!canEnrich || state?.status === "loading"}
+            onClick={onEnrich}
+            className={btnEnrich}
+            title="Look up a LinkedIn profile with the enrichment providers"
+          >
+            {state?.status === "loading" ? "Enriching…" : state?.status === "done" || state?.status === "error" ? "Re-run Enrich" : "Enrich"}
+          </button>
+          {chosen?.linkedinUrl && inLedger.has(chosen.linkedinUrl) ? (
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-strong">✓ In ledger</span>
+          ) : (
+            <button
+              type="button"
+              disabled={!chosen?.linkedinUrl}
+              onClick={() => chosen && onSave(chosen)}
+              className={btnLedger}
+              title={chosen?.linkedinUrl ? "Add this LinkedIn match to the ledger" : "Run Enrich to find a LinkedIn profile first"}
+            >
+              Add to Ledger
             </button>
           )}
         </div>
@@ -1051,18 +1063,6 @@ function InventorRow({
                     ))}
                   </select>
                 )}
-                <div className="mt-0.5 flex flex-wrap items-center gap-3">
-                  {inLedger.has(chosen.linkedinUrl) ? (
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-strong">✓ In ledger</span>
-                  ) : (
-                    <button type="button" onClick={() => onSave(chosen)} className={btnLedger}>
-                      Add to Ledger
-                    </button>
-                  )}
-                  <button type="button" onClick={onEnrich} className={btnGhost}>
-                    Re-run
-                  </button>
-                </div>
               </>
             ) : (
               <div className="text-xs text-muted">
