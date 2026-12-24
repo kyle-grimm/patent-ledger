@@ -11,4 +11,5 @@ export const UPSTREAM = {
   pdl: process.env.PATENT_LEDGER_PDL_BASE || "https://api.peopledatalabs.com",
   apollo: process.env.PATENT_LEDGER_APOLLO_BASE || "https://api.apollo.io",
   apify: process.env.PATENT_LEDGER_APIFY_BASE || "https://api.apify.com",
+  github: process.env.PATENT_LEDGER_GITHUB_BASE || "https://api.github.com",
 };

@@ -21,6 +21,7 @@ export function resolveKeys(request: Request): LedgerKeys {
         pdl: process.env.PDL_API_KEY,
         apollo: process.env.APOLLO_API_KEY,
         apify: process.env.APIFY_TOKEN,
+        github: process.env.GITHUB_TOKEN,
       }
     : {};
 
@@ -29,6 +30,7 @@ export function resolveKeys(request: Request): LedgerKeys {
     pdl: clean(fromHeader.pdl) || clean(fromEnv.pdl),
     apollo: clean(fromHeader.apollo) || clean(fromEnv.apollo),
     apify: clean(fromHeader.apify) || clean(fromEnv.apify),
+    github: clean(fromHeader.github) || clean(fromEnv.github),
   };
 }
 
@@ -52,6 +54,7 @@ function parseHeader(raw: string | null): LedgerKeys {
       pdl: str(parsed.pdl),
       apollo: str(parsed.apollo),
       apify: str(parsed.apify),
+      github: str(parsed.github),
     };
   } catch {
     return {};

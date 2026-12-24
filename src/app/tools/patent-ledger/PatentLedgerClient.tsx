@@ -5,6 +5,7 @@ import type {
   Candidate,
   EnrichProvider,
   EnrichResponse,
+  HandlesResponse,
   Inventor,
   LedgerKeys,
   Patent,
@@ -94,6 +95,12 @@ interface EnrichState {
   chosen?: number; // index into candidates
 }
 
+interface HandleState {
+  status: "idle" | "loading" | "done" | "error";
+  result?: HandlesResponse;
+  error?: string;
+}
+
 interface ServerStatus {
   user: string | null;
   providers: { pdl: boolean; apollo: boolean; apify: boolean; patentsview: boolean };
@@ -153,6 +160,7 @@ const btnAction =
 const btnLinkedIn = `${btnAction} bg-[#0a66c2] hover:bg-[#004182]`;
 const btnEnrich = `${btnAction} bg-amber-500 hover:bg-amber-600`;
 const btnLedger = `${btnAction} bg-red-600 hover:bg-red-700`;
+const btnHandles = `${btnAction} bg-indigo-600 hover:bg-indigo-700`;
 
 /* ───────────────────────── component ───────────────────────── */
 
@@ -180,6 +188,7 @@ export default function PatentLedgerClient() {
   const [result, setResult] = useState<SearchResponse | null>(SEED_RESULT);
   const [tab, setTab] = useState<"inventors" | "patents" | "ledger">("inventors");
   const [enrich, setEnrich] = useState<Record<string, EnrichState>>({});
+  const [handles, setHandles] = useState<Record<string, HandleState>>({});
   const [bulkCount, setBulkCount] = useState(10);
   const [bulkRunning, setBulkRunning] = useState(false);
   const bulkAbort = useRef(false);
@@ -248,6 +257,7 @@ export default function PatentLedgerClient() {
     setSearching(true);
     setSearchError(null);
     setEnrich({});
+    setHandles({});
     bulkAbort.current = true;
     const body: SearchRequest = {
       query,
@@ -314,6 +324,37 @@ export default function PatentLedgerClient() {
       }
     },
     [headers, settings, query],
+  );
+
+  /* ── find social handles (fast/broad leads) ── */
+  const findHandles = useCallback(
+    async (inv: Inventor) => {
+      setHandles((s) => ({ ...s, [inv.key]: { status: "loading" } }));
+      try {
+        const res = await fetch("/api/patent-ledger/handles", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            inventor: {
+              firstName: inv.firstName,
+              lastName: inv.lastName,
+              fullName: inv.fullName,
+              city: inv.city,
+              state: inv.state,
+              country: inv.country,
+              assignee: inv.assignee,
+            },
+            searchQuery: query,
+          }),
+        });
+        const data = (await res.json()) as HandlesResponse & { error?: string };
+        if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+        setHandles((s) => ({ ...s, [inv.key]: { status: "done", result: data } }));
+      } catch (err) {
+        setHandles((s) => ({ ...s, [inv.key]: { status: "error", error: err instanceof Error ? err.message : String(err) } }));
+      }
+    },
+    [headers, query],
   );
 
   const visibleInventors = useMemo(() => {
@@ -678,6 +719,8 @@ export default function PatentLedgerClient() {
                           inLedger={ledgerUrls}
                           searchQuery={query}
                           onEnrich={() => void enrichOne(inv)}
+                          handleState={handles[inv.key]}
+                          onFindHandles={() => void findHandles(inv)}
                           onChoose={(i) => setEnrich((s) => ({ ...s, [inv.key]: { ...s[inv.key], chosen: i } }))}
                           onSave={(c) => saveToLedger(inv, c)}
                         />
@@ -931,6 +974,8 @@ function InventorRow({
   inLedger,
   searchQuery,
   onEnrich,
+  handleState,
+  onFindHandles,
   onChoose,
   onSave,
 }: {
@@ -942,6 +987,8 @@ function InventorRow({
   inLedger: Set<string>;
   searchQuery: string;
   onEnrich: () => void;
+  handleState?: HandleState;
+  onFindHandles: () => void;
   onChoose: (i: number) => void;
   onSave: (c: Candidate) => void;
 }) {
@@ -1000,6 +1047,15 @@ function InventorRow({
             title="Look up a LinkedIn profile with the enrichment providers"
           >
             {state?.status === "loading" ? "Enriching…" : state?.status === "done" || state?.status === "error" ? "Re-run Enrich" : "Enrich"}
+          </button>
+          <button
+            type="button"
+            disabled={handleState?.status === "loading"}
+            onClick={onFindHandles}
+            className={btnHandles}
+            title="Find GitHub and other profiles, plus searches to run (unverified leads)"
+          >
+            {handleState?.status === "loading" ? "Finding…" : handleState?.status === "done" || handleState?.status === "error" ? "Handles ↻" : "Handles"}
           </button>
           {chosen?.linkedinUrl && inLedger.has(chosen.linkedinUrl) ? (
             <span className="inline-flex items-center gap-1 text-xs font-medium text-strong">✓ In ledger</span>
@@ -1085,8 +1141,79 @@ function InventorRow({
             </details>
           </div>
         )}
+        {handleState && handleState.status !== "idle" && <HandlesPanel state={handleState} onRetry={onFindHandles} />}
       </td>
     </tr>
+  );
+}
+
+function HandlesPanel({ state, onRetry }: { state: HandleState; onRetry: () => void }) {
+  if (state.status === "loading") {
+    return (
+      <div className="mt-2 inline-flex items-center gap-2 text-xs text-muted">
+        <Spinner /> Finding handles…
+      </div>
+    );
+  }
+  if (state.status === "error") {
+    return (
+      <div className="mt-2 rounded-md border border-danger/25 bg-danger-soft px-3 py-2 text-xs text-danger">
+        {state.error}{" "}
+        <button type="button" onClick={onRetry} className="font-medium underline">
+          Retry
+        </button>
+      </div>
+    );
+  }
+  const r = state.result;
+  if (!r) return null;
+  const xray = r.links.filter((l) => l.kind === "xray");
+  const pivot = r.links.filter((l) => l.kind === "pivot");
+  const chip = "rounded-full border border-line bg-surface px-2 py-0.5 text-muted transition-colors hover:border-line-strong hover:text-ink";
+  return (
+    <div className="mt-2 grid max-w-md gap-2 rounded-lg border border-line bg-sunken/60 p-2.5 text-xs">
+      <div className="font-medium text-muted">
+        Leads to check <span className="font-normal text-faint">— unverified; a shared name or handle may be a different person</span>
+      </div>
+      {r.github.length > 0 ? (
+        <div className="grid gap-1.5">
+          {r.github.map((g) => (
+            <div key={g.username} className="flex flex-wrap items-center gap-2">
+              <ScoreBadge score={g.score} />
+              <a href={g.url} target="_blank" rel="noreferrer" className="font-medium text-accent hover:underline">
+                @{g.username}
+              </a>
+              <span className="text-[11px] text-faint">github</span>
+              {(g.name || g.company || g.location) && (
+                <span className="text-muted">{[g.name, g.company, g.location].filter(Boolean).join(" · ")}</span>
+              )}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="text-muted">No GitHub profile matched this name.</div>
+      )}
+      <div className="flex flex-wrap items-center gap-1">
+        <span className="text-faint">Search:</span>
+        {xray.map((l) => (
+          <a key={l.label} href={l.url} target="_blank" rel="noreferrer" className={chip}>
+            {l.label}
+          </a>
+        ))}
+      </div>
+      {pivot.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="text-faint" title="Same username on other sites — may be a different person">
+            @{r.github[0]?.username} on:
+          </span>
+          {pivot.map((l) => (
+            <a key={l.label} href={l.url} target="_blank" rel="noreferrer" className={`${chip} border-dashed`}>
+              {l.label}
+            </a>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

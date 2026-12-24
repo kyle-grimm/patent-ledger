@@ -230,6 +230,27 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, items);
   }
 
+  // GitHub user search (handle discovery)
+  if (url.pathname === "/search/users") {
+    const q = url.searchParams.get("q") || "";
+    const items = /vance/i.test(q)
+      ? [{ login: "maria-vance", html_url: "https://github.com/maria-vance", avatar_url: "https://avatars.githubusercontent.com/u/1" }]
+      : /okafor/i.test(q)
+        ? [{ login: "deleokafor", html_url: "https://github.com/deleokafor", avatar_url: "" }]
+        : [];
+    return json(res, 200, { total_count: items.length, items });
+  }
+  const ghUser = url.pathname.match(/^\/users\/([^/]+)$/);
+  if (ghUser) {
+    const login = ghUser[1];
+    const who =
+      {
+        "maria-vance": { name: "Maria Vance", company: "Meta", location: "Redmond, WA", bio: "Display engineer" },
+        deleokafor: { name: "Dele Okafor", company: "@meta", location: "Seattle", bio: "" },
+      }[login] || { name: null, company: null, location: null, bio: null };
+    return json(res, 200, { login, html_url: `https://github.com/${login}`, avatar_url: "", ...who });
+  }
+
   json(res, 404, { error: `mock: no route for ${req.method} ${url.pathname}` });
 });
 

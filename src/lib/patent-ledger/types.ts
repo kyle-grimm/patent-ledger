@@ -127,9 +127,53 @@ export interface EnrichResponse {
   attempts: EnrichAttempt[];
 }
 
+/* ── "Fast / broad" social-handle discovery (GitHub + x-ray/pivot links) ── */
+
+export interface HandleCandidate {
+  source: "github";
+  username: string;
+  url: string;
+  name?: string;
+  company?: string;
+  location?: string;
+  bio?: string;
+  avatarUrl?: string;
+  /** 0–100 match score against the inventor (same scorer as the LinkedIn enrichment). */
+  score: number;
+  reasons: string[];
+}
+
+export interface HandleLink {
+  label: string;
+  /** "xray" = a name/company search to run; "pivot" = a same-username profile guess. */
+  kind: "xray" | "pivot";
+  url: string;
+}
+
+export interface HandleAttempt {
+  source: string;
+  status: "match" | "no_match" | "skipped" | "error";
+  detail?: string;
+  ms: number;
+}
+
+export interface HandlesRequest {
+  inventor: EnrichTarget;
+  /** The patent search's own keywords, used to disambiguate common names in the searches. */
+  searchQuery?: string;
+}
+
+export interface HandlesResponse {
+  github: HandleCandidate[];
+  links: HandleLink[];
+  attempts: HandleAttempt[];
+}
+
 export interface LedgerKeys {
   patentsview?: string;
   pdl?: string;
   apollo?: string;
   apify?: string;
+  /** GitHub token (optional): GitHub works unauthenticated, a token just raises the rate limit. */
+  github?: string;
 }

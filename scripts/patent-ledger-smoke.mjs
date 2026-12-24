@@ -35,6 +35,7 @@ const env = {
   PATENT_LEDGER_PDL_BASE: MOCK,
   PATENT_LEDGER_APOLLO_BASE: MOCK,
   PATENT_LEDGER_APIFY_BASE: MOCK,
+  PATENT_LEDGER_GITHUB_BASE: MOCK,
   // Login on, as on Vercel: user "tester" / "correct horse".
   PATENT_LEDGER_USERS: JSON.stringify({ tester: hashPassword("correct horse") }),
   PATENT_LEDGER_SESSION_SECRET: "smoke-test-session-secret-0123456789abcdef",
@@ -208,6 +209,21 @@ try {
 
   r = await rawFetch(`${APP}/api/patent-ledger/enrich`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ inventor: { firstName: "Maria", lastName: "Vance" } }) });
   check("enrich: signed out → 401, server keys unused", r.status === 401);
+
+  // Handles: fast/broad social-handle leads (GitHub search + x-ray/pivot links).
+  r = await fetch(`${APP}/api/patent-ledger/handles`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ inventor: { firstName: "Maria", lastName: "Vance", city: "Redmond", state: "WA", assignee: "Meta Platforms Technologies, LLC" }, searchQuery: "waveguide display" }),
+  });
+  const h = await r.json();
+  check(
+    "handles: GitHub candidate scored + x-ray and pivot links",
+    r.status === 200 && h.github?.[0]?.username === "maria-vance" && h.github[0].score >= 70 && h.links.some((l) => l.kind === "xray") && h.links.some((l) => l.kind === "pivot" && /github\.com\/maria-vance$/.test(l.url)),
+    `${h.github?.length} gh (top ${h.github?.[0]?.score}), ${h.links?.length} links`,
+  );
+  r = await rawFetch(`${APP}/api/patent-ledger/handles`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ inventor: { firstName: "Maria", lastName: "Vance" } }) });
+  check("handles: signed out → 401", r.status === 401);
 
   /* ── Browser: real page flow ── */
   const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox"] });
