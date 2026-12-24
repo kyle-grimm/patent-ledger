@@ -269,12 +269,12 @@ try {
 
   // Save first match, then open the ledger tab and export CSV.
   const saved = await page.evaluate(() => {
-    const bs = [...document.querySelectorAll("button")].filter((x) => x.textContent.trim() === "Save to ledger");
+    const bs = [...document.querySelectorAll("button")].filter((x) => x.textContent.trim() === "Add to Ledger");
     bs.forEach((b) => b.click());
     return bs.length;
   });
   await sleep(300);
-  check("ui: three Save buttons clicked", saved === 3, String(saved));
+  check("ui: three Add to Ledger buttons clicked", saved === 3, String(saved));
   const ledgerRaw = await page.evaluate(() => localStorage.getItem("patent-ledger:ledger:v1"));
   const ledger = JSON.parse(ledgerRaw || "[]");
   check("ui: ledger persisted to localStorage with patents attached", ledger.length === 3 && ledger.every((r) => r.linkedinUrl && r.patentIds.length >= 1), `${ledger.length} rows`);

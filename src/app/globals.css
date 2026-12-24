@@ -70,3 +70,27 @@ body {
     opacity: 1;
   }
 }
+
+/* Inventor table: on a sufficiently vertical (narrow / portrait) viewport, stop the
+   horizontal scroll and stack each row as a card, so the action buttons sit BELOW the
+   name, location and patents. Tighter cell padding closes the gaps between the stacked
+   columns in this vertical orientation. */
+@media (max-width: 639px) {
+  .inv-table,
+  .inv-table tbody {
+    display: block;
+    min-width: 0;
+  }
+  .inv-table thead {
+    display: none;
+  }
+  .inv-table tr {
+    display: block;
+    padding: 0.375rem 0.25rem;
+  }
+  .inv-table td {
+    display: block;
+    width: auto;
+    padding: 0.125rem 0.5rem;
+  }
+}
