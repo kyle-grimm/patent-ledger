@@ -237,7 +237,9 @@ const server = http.createServer(async (req, res) => {
       ? [{ login: "maria-vance", html_url: "https://github.com/maria-vance", avatar_url: "https://avatars.githubusercontent.com/u/1" }]
       : /okafor/i.test(q)
         ? [{ login: "deleokafor", html_url: "https://github.com/deleokafor", avatar_url: "" }]
-        : [];
+        : /rivera/i.test(q)
+          ? [{ login: "srivera", html_url: "https://github.com/srivera", avatar_url: "" }]
+          : [];
     return json(res, 200, { total_count: items.length, items });
   }
   const ghUser = url.pathname.match(/^\/users\/([^/]+)$/);
@@ -247,8 +249,29 @@ const server = http.createServer(async (req, res) => {
       {
         "maria-vance": { name: "Maria Vance", company: "Meta", location: "Redmond, WA", bio: "Display engineer" },
         deleokafor: { name: "Dele Okafor", company: "@meta", location: "Seattle", bio: "" },
+        // Partial match: shares the last name + first initial only → medium score → AI review runs.
+        srivera: { name: "S. Rivera", company: null, location: "London, UK", bio: "Hardware engineer" },
       }[login] || { name: null, company: null, location: null, bio: null };
     return json(res, 200, { login, html_url: `https://github.com/${login}`, avatar_url: "", ...who });
+  }
+
+  // Anthropic Messages API (lightweight-model disambiguation of medium-confidence leads)
+  if (url.pathname === "/v1/messages") {
+    if (req.headers["x-api-key"] !== "anthropic-test-key") {
+      return json(res, 401, { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } });
+    }
+    // Reply exactly as the lib expects: a JSON array of verdicts in a text content block.
+    const verdicts = [
+      { username: "srivera", verdict: "unclear", confidence: 35, commonalities: ["both work in hardware"], note: "location differs (London vs Austin)" },
+    ];
+    return json(res, 200, {
+      id: "msg_mock",
+      type: "message",
+      role: "assistant",
+      model: "claude-haiku-5-5",
+      content: [{ type: "text", text: JSON.stringify(verdicts) }],
+      stop_reason: "end_turn",
+    });
   }
 
   json(res, 404, { error: `mock: no route for ${req.method} ${url.pathname}` });

@@ -141,6 +141,21 @@ export interface HandleCandidate {
   /** 0–100 match score against the inventor (same scorer as the LinkedIn enrichment). */
   score: number;
   reasons: string[];
+  /** Lightweight-model verdict, present only for medium-confidence candidates it reviewed. */
+  ai?: HandleAiVerdict;
+}
+
+/**
+ * A lightweight model's read on whether a medium-confidence candidate is the same person as the
+ * inventor. Advisory only — it explains the shared signals it found; it never auto-saves anything.
+ */
+export interface HandleAiVerdict {
+  verdict: "same" | "likely" | "unclear" | "different";
+  /** The model's own 0–100 confidence that the candidate is the inventor. */
+  confidence: number;
+  /** Specific things the candidate and the inventor have in common (employer, field, place…). */
+  commonalities: string[];
+  note?: string;
 }
 
 export interface HandleLink {
@@ -176,4 +191,6 @@ export interface LedgerKeys {
   apify?: string;
   /** GitHub token (optional): GitHub works unauthenticated, a token just raises the rate limit. */
   github?: string;
+  /** Anthropic API key (optional): enables the lightweight-model disambiguation step in Enrich. */
+  anthropic?: string;
 }

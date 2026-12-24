@@ -11,6 +11,7 @@ import type {
 import { UPSTREAM } from "./upstream";
 import { employerFromAssignee } from "./company";
 import { score } from "./enrich";
+import { needsAiReview, reviewCandidates } from "./llm";
 
 /**
  * "Fast / broad" social-handle discovery for one inventor.
@@ -24,6 +25,9 @@ import { score } from "./enrich";
  *    GitHub, X/Twitter, GitLab, personal sites — the "broad net" the user clicks through.
  *  - Username pivot (links only): the best GitHub login guessed across other sites that put the
  *    username in the profile URL. Same handle ≠ same person, so these are flagged as guesses.
+ *  - Lightweight-model review: the medium-confidence GitHub candidates (the ones a shared name
+ *    alone can't settle) are handed to a small, fast model to look for real commonalities with the
+ *    inventor. Advisory only, and skipped when no Anthropic key is configured.
  *
  * GitHub works unauthenticated (low rate limit); a server GITHUB_TOKEN raises the limit.
  */
@@ -43,6 +47,30 @@ export async function findHandles(req: HandlesRequest, keys: LedgerKeys): Promis
     });
   } catch (err) {
     attempts.push({ source: "github", status: "error", detail: err instanceof Error ? err.message : String(err), ms: Date.now() - started });
+  }
+
+  // Lightweight-model pass over the ambiguous middle band, when a key is available.
+  const toReview = github.filter(needsAiReview);
+  if (keys.anthropic && toReview.length) {
+    const aiStarted = Date.now();
+    try {
+      const verdicts = await reviewCandidates(t, github, req.searchQuery, keys.anthropic);
+      const byUser = new Map(verdicts.map((v) => [v.username, v]));
+      github = github.map((c) => {
+        const v = byUser.get(c.username);
+        return v ? { ...c, ai: { verdict: v.verdict, confidence: v.confidence, commonalities: v.commonalities, note: v.note } } : c;
+      });
+      attempts.push({
+        source: "anthropic",
+        status: verdicts.length ? "match" : "no_match",
+        detail: `reviewed ${toReview.length}, ${verdicts.length} verdict(s)`,
+        ms: Date.now() - aiStarted,
+      });
+    } catch (err) {
+      attempts.push({ source: "anthropic", status: "error", detail: err instanceof Error ? err.message : String(err), ms: Date.now() - aiStarted });
+    }
+  } else if (toReview.length) {
+    attempts.push({ source: "anthropic", status: "skipped", detail: "no Anthropic key", ms: 0 });
   }
 
   const links = buildLinks(t, req.searchQuery, github[0]?.username);

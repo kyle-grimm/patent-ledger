@@ -5,6 +5,7 @@ import type {
   Candidate,
   EnrichProvider,
   EnrichResponse,
+  HandleAiVerdict,
   HandlesResponse,
   Inventor,
   LedgerKeys,
@@ -70,8 +71,17 @@ const SOURCE_LABEL: Record<string, string> = {
   "google-patents-apify": "Google Patents via Apify",
 };
 
+const TAB_LABEL: Record<"inventors" | "patents" | "ledger" | "history", string> = {
+  inventors: "Inventors",
+  patents: "Patents",
+  ledger: "Shortlist",
+  history: "Search History",
+};
+
 interface LedgerRow {
   id: string;
+  /** Stable inventor key — one shortlist row per inventor. */
+  inventorKey: string;
   savedAt: string;
   inventor: string;
   inventorId?: string;
@@ -103,8 +113,35 @@ interface HandleState {
 
 interface ServerStatus {
   user: string | null;
-  providers: { pdl: boolean; apollo: boolean; apify: boolean; patentsview: boolean };
+  providers: { pdl: boolean; apollo: boolean; apify: boolean; patentsview: boolean; anthropic: boolean };
 }
+
+/**
+ * One executed search kept for the Search History tab. Session-only (React state, never written to
+ * localStorage): a full result can be tens of KB, so persisting every one would quickly blow the
+ * ~5 MB localStorage budget. Here each entry just holds a reference to the result object already in
+ * memory, and the list is capped, so the cost stays a few MB at most and is reclaimed on reload.
+ */
+interface HistoryEntry {
+  id: string;
+  at: string;
+  form: {
+    query: string;
+    mode: "all" | "any";
+    presets: string[];
+    customCpc: string;
+    assignee: string;
+    dateFrom: string;
+    dateTo: string;
+    size: number;
+    source: "auto" | "uspto" | "google-patents" | "google-patents-apify";
+  };
+  summary: { patents: number; inventors: number; source: string; totalHits: number };
+  result: SearchResponse;
+}
+
+/** Cap on remembered searches, so a long session can't grow memory without bound. */
+const HISTORY_MAX = 50;
 
 /* ───────────────────────── storage helpers ───────────────────────── */
 
@@ -154,13 +191,12 @@ const btnPrimary =
 const btnSecondary =
   "inline-flex items-center justify-center gap-1.5 rounded-md border border-line bg-surface px-3 py-1.5 text-sm font-medium text-ink transition-colors hover:border-line-strong hover:bg-sunken disabled:cursor-not-allowed disabled:opacity-40";
 const btnGhost = "text-xs font-medium text-muted underline-offset-2 hover:text-ink hover:underline";
-/* The four inventor-row actions, colour-coded: LinkedIn (blue), X-ray (green), Enrich (gold), Add to Ledger (red). */
+/* The inventor-row actions, colour-coded: LinkedIn (blue), Enrich (gold), Add to Shortlist (red). */
 const btnAction =
   "inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold text-white shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40";
 const btnLinkedIn = `${btnAction} bg-[#0a66c2] hover:bg-[#004182]`;
 const btnEnrich = `${btnAction} bg-amber-500 hover:bg-amber-600`;
 const btnLedger = `${btnAction} bg-red-600 hover:bg-red-700`;
-const btnHandles = `${btnAction} bg-indigo-600 hover:bg-indigo-700`;
 
 /* ───────────────────────── component ───────────────────────── */
 
@@ -186,7 +222,8 @@ export default function PatentLedgerClient() {
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [result, setResult] = useState<SearchResponse | null>(SEED_RESULT);
-  const [tab, setTab] = useState<"inventors" | "patents" | "ledger">("inventors");
+  const [tab, setTab] = useState<"inventors" | "patents" | "ledger" | "history">("inventors");
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [enrich, setEnrich] = useState<Record<string, EnrichState>>({});
   const [handles, setHandles] = useState<Record<string, HandleState>>({});
   const [bulkCount, setBulkCount] = useState(10);
@@ -235,7 +272,7 @@ export default function PatentLedgerClient() {
     };
   }, [headers, hydrated]);
 
-  const available = server?.providers ?? { pdl: false, apollo: false, apify: false, patentsview: false };
+  const available = server?.providers ?? { pdl: false, apollo: false, apify: false, patentsview: false, anthropic: false };
   const hasEnrichKey = available.pdl || available.apollo || available.apify;
 
   const cpcPrefixes = useMemo(() => {
@@ -250,7 +287,13 @@ export default function PatentLedgerClient() {
     return m;
   }, [result]);
 
-  const ledgerUrls = useMemo(() => new Set(ledger.map((r) => r.linkedinUrl)), [ledger]);
+  // One shortlist row per inventor, keyed by the inventor key (older rows predate `inventorKey`
+  // and encode the key as the part of their id before "|").
+  const shortlistByKey = useMemo(() => {
+    const m = new Map<string, LedgerRow>();
+    ledger.forEach((r) => m.set(r.inventorKey || r.id.split("|")[0], r));
+    return m;
+  }, [ledger]);
 
   /* ── search ── */
   const runSearch = useCallback(async () => {
@@ -274,6 +317,17 @@ export default function PatentLedgerClient() {
       const data = (await res.json()) as SearchResponse & { error?: string };
       if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
       setResult(data);
+      // Record this search for the Search History tab (session-only, capped).
+      setHistory((h) => {
+        const entry: HistoryEntry = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          at: new Date().toISOString(),
+          form: { query, mode, presets: [...presets], customCpc, assignee, dateFrom, dateTo, size, source },
+          summary: { patents: data.patents.length, inventors: data.inventors.length, source: data.source, totalHits: data.totalHits },
+          result: data,
+        };
+        return [entry, ...h].slice(0, HISTORY_MAX);
+      });
       setTab("inventors");
     } catch (err) {
       setResult(null);
@@ -281,7 +335,7 @@ export default function PatentLedgerClient() {
     } finally {
       setSearching(false);
     }
-  }, [query, mode, cpcPrefixes, assignee, dateFrom, dateTo, size, source, headers]);
+  }, [query, mode, cpcPrefixes, assignee, dateFrom, dateTo, size, source, presets, customCpc, headers]);
 
   /* ── enrich one ── */
   const enrichOne = useCallback(
@@ -357,6 +411,33 @@ export default function PatentLedgerClient() {
     [headers, query],
   );
 
+  /* ── Enrich = find a LinkedIn profile AND surface social-handle leads, in one action ── */
+  const enrichAndHandles = useCallback(
+    (inv: Inventor) => {
+      void enrichOne(inv);
+      void findHandles(inv);
+    },
+    [enrichOne, findHandles],
+  );
+
+  /* ── restore a past search from the history tab, without re-fetching ── */
+  const restoreSearch = useCallback((entry: HistoryEntry) => {
+    const f = entry.form;
+    setQuery(f.query);
+    setMode(f.mode);
+    setPresets([...f.presets]);
+    setCustomCpc(f.customCpc);
+    setAssignee(f.assignee);
+    setDateFrom(f.dateFrom);
+    setDateTo(f.dateTo);
+    setSize(f.size);
+    setSource(f.source);
+    setEnrich({});
+    setHandles({});
+    setResult(entry.result);
+    setTab("inventors");
+  }, []);
+
   const visibleInventors = useMemo(() => {
     const list = result?.inventors ?? [];
     const f = inventorFilter.trim().toLowerCase();
@@ -385,30 +466,33 @@ export default function PatentLedgerClient() {
     setBulkRunning(false);
   }, [visibleInventors, enrich, bulkCount, enrichOne]);
 
-  /* ── ledger ── */
+  /* ── shortlist (persists in this browser) ── */
+  // Shortlist an inventor with or without a LinkedIn match: one row per inventor, keyed by inv.key,
+  // so adding again (e.g. to attach a LinkedIn found later) updates the same row.
   const saveToLedger = useCallback(
-    (inv: Inventor, c: Candidate) => {
-      if (!c.linkedinUrl) return;
+    (inv: Inventor, c?: Candidate) => {
+      const existing = ledger.find((r) => (r.inventorKey || r.id.split("|")[0]) === inv.key);
       const row: LedgerRow = {
-        id: `${inv.key}|${c.linkedinUrl}`,
-        savedAt: new Date().toISOString(),
+        id: inv.key,
+        inventorKey: inv.key,
+        savedAt: existing?.savedAt || new Date().toISOString(),
         inventor: inv.fullName,
         inventorId: inv.inventorId,
         location: [inv.city, inv.state, inv.country].filter(Boolean).join(", "),
         assignee: inv.assignee || "",
-        linkedinUrl: c.linkedinUrl,
-        score: c.score,
-        provider: c.provider,
-        title: c.title || "",
-        company: c.company || "",
+        linkedinUrl: c?.linkedinUrl || existing?.linkedinUrl || "",
+        score: c ? c.score : existing?.score ?? 0,
+        provider: c ? c.provider : existing?.provider ?? "",
+        title: c?.title || existing?.title || "",
+        company: c?.company || existing?.company || "",
         patentIds: inv.patentIds,
         patentTitles: inv.patentIds.map((id) => patentsById.get(id)?.title || id),
         query: [query, assignee, cpcPrefixes.join(" ")].filter(Boolean).join(" · "),
-        notes: "",
+        notes: existing?.notes || "",
       };
-      setLedger((l) => [row, ...l.filter((r) => r.id !== row.id)]);
+      setLedger((l) => [row, ...l.filter((r) => (r.inventorKey || r.id.split("|")[0]) !== inv.key)]);
     },
-    [patentsById, query, assignee, cpcPrefixes],
+    [ledger, patentsById, query, assignee, cpcPrefixes],
   );
 
   const exportCsv = () => {
@@ -619,8 +703,15 @@ export default function PatentLedgerClient() {
         {/* ── results header + tabs ── */}
         <div className="mt-6 flex flex-wrap items-end justify-between gap-3 border-b border-line">
           <nav className="flex gap-1" role="tablist">
-            {(["inventors", "patents", "ledger"] as const).map((t) => {
-              const count = t === "inventors" ? result?.inventors.length : t === "patents" ? result?.patents.length : ledger.length;
+            {(["inventors", "patents", "ledger", "history"] as const).map((t) => {
+              const count =
+                t === "inventors"
+                  ? result?.inventors.length
+                  : t === "patents"
+                    ? result?.patents.length
+                    : t === "ledger"
+                      ? ledger.length
+                      : history.length;
               const active = tab === t;
               return (
                 <button
@@ -630,11 +721,11 @@ export default function PatentLedgerClient() {
                   aria-selected={active}
                   data-tab={t}
                   onClick={() => setTab(t)}
-                  className={`-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium capitalize transition-colors ${
+                  className={`-mb-px flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium transition-colors ${
                     active ? "border-accent text-ink" : "border-transparent text-muted hover:text-ink"
                   }`}
                 >
-                  {t}
+                  {TAB_LABEL[t]}
                   {count !== undefined && (
                     <span className={`tabular rounded-full px-1.5 py-px font-mono text-[11px] ${active ? "bg-accent-soft text-accent-strong" : "bg-check-soft text-muted"}`}>
                       {count}
@@ -644,7 +735,7 @@ export default function PatentLedgerClient() {
               );
             })}
           </nav>
-          {result && tab !== "ledger" && (
+          {result && (tab === "inventors" || tab === "patents") && (
             <div className="tabular pb-2.5 text-xs text-muted">
               {result.patents.length} patents · {result.inventors.length} inventors · {SOURCE_LABEL[result.source] || result.source}
               {Object.keys(enrich).length > 0 && (
@@ -655,7 +746,7 @@ export default function PatentLedgerClient() {
             </div>
           )}
         </div>
-        {result && tab !== "ledger" && result.warnings.map((w, i) => <Notice key={i} tone="info">{w}</Notice>)}
+        {result && (tab === "inventors" || tab === "patents") && result.warnings.map((w, i) => <Notice key={i} tone="info">{w}</Notice>)}
 
         {/* ── inventors ── */}
         {tab === "inventors" && (
@@ -716,9 +807,9 @@ export default function PatentLedgerClient() {
                           patentsById={patentsById}
                           canEnrich={hasEnrichKey}
                           showLocation={hasLocations}
-                          inLedger={ledgerUrls}
+                          shortlistRow={shortlistByKey.get(inv.key)}
                           searchQuery={query}
-                          onEnrich={() => void enrichOne(inv)}
+                          onEnrich={() => enrichAndHandles(inv)}
                           handleState={handles[inv.key]}
                           onFindHandles={() => void findHandles(inv)}
                           onChoose={(i) => setEnrich((s) => ({ ...s, [inv.key]: { ...s[inv.key], chosen: i } }))}
@@ -773,17 +864,17 @@ export default function PatentLedgerClient() {
                 Import JSON
                 <input type="file" accept="application/json" className="hidden" onChange={(e) => e.target.files?.[0] && importJson(e.target.files[0])} />
               </label>
-              <span className="text-xs text-faint">Saved in this browser. Export regularly; import merges by row.</span>
+              <span className="text-xs text-faint">Saved in this browser and kept between sessions. Export regularly; import merges by row.</span>
               <button
                 type="button"
-                onClick={() => window.confirm("Clear the whole ledger from this browser?") && setLedger([])}
+                onClick={() => window.confirm("Clear the whole shortlist from this browser?") && setLedger([])}
                 disabled={!ledger.length}
                 className={`${btnSecondary} ml-auto text-danger hover:border-danger/40`}
               >
                 Clear
               </button>
             </div>
-            {!ledger.length && <EmptyState title="Nothing saved yet" body="Find a LinkedIn match on the Inventors tab and click Save to ledger." />}
+            {!ledger.length && <EmptyState title="Nothing shortlisted yet" body="On the Inventors tab, click Add to Shortlist — you can do this before Enrich finds a LinkedIn, then attach one later." />}
             {ledger.length > 0 && (
               <div className="overflow-x-auto rounded-lg border border-line bg-surface">
                 <table className="w-full min-w-[900px] text-left text-sm">
@@ -806,14 +897,18 @@ export default function PatentLedgerClient() {
                           <div className="text-xs text-muted">{r.assignee}</div>
                         </td>
                         <td className="px-4 py-3">
-                          <a href={r.linkedinUrl} target="_blank" rel="noreferrer" className="font-mono text-xs text-accent hover:underline">
-                            {r.linkedinUrl.replace("https://www.linkedin.com", "")}
-                          </a>
-                          <div className="text-xs text-faint">via {r.provider}</div>
+                          {r.linkedinUrl ? (
+                            <>
+                              <a href={r.linkedinUrl} target="_blank" rel="noreferrer" className="font-mono text-xs text-accent hover:underline">
+                                {r.linkedinUrl.replace("https://www.linkedin.com", "")}
+                              </a>
+                              <div className="text-xs text-faint">via {r.provider}</div>
+                            </>
+                          ) : (
+                            <span className="text-xs text-faint">Not found yet</span>
+                          )}
                         </td>
-                        <td className="px-4 py-3">
-                          <ScoreBadge score={r.score} />
-                        </td>
+                        <td className="px-4 py-3">{r.linkedinUrl ? <ScoreBadge score={r.score} /> : <span className="text-xs text-faint">—</span>}</td>
                         <td className="px-4 py-3 text-xs text-muted">{[r.title, r.company].filter(Boolean).join(" @ ") || "—"}</td>
                         <td className="tabular px-4 py-3 font-mono text-xs text-muted" title={r.patentTitles.join("\n")}>
                           {r.patentIds.length} · {r.patentIds.slice(0, 2).join(", ")}
@@ -837,6 +932,60 @@ export default function PatentLedgerClient() {
                   </tbody>
                 </table>
               </div>
+            )}
+          </section>
+        )}
+
+        {/* ── search history ── */}
+        {tab === "history" && (
+          <section className="mt-4">
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <span className="text-xs text-faint">
+                This session&rsquo;s searches, newest first{history.length >= HISTORY_MAX ? ` (last ${HISTORY_MAX})` : ""}. Kept in memory
+                only, so it clears when you reload — your Shortlist does persist.
+              </span>
+              <button
+                type="button"
+                onClick={() => window.confirm("Clear the search history for this session?") && setHistory([])}
+                disabled={!history.length}
+                className={`${btnSecondary} ml-auto text-danger hover:border-danger/40`}
+              >
+                Clear
+              </button>
+            </div>
+            {!history.length && <EmptyState title="No searches yet" body="Run a search above and it will be saved here for the rest of this session, so you can reopen past results instantly." />}
+            {history.length > 0 && (
+              <ul className="grid gap-2.5">
+                {history.map((h) => {
+                  const chips = [...h.form.presets, ...h.form.customCpc.split(/[,\s]+/).filter(Boolean)];
+                  const filters = [
+                    h.form.assignee && `company: ${h.form.assignee}`,
+                    h.form.dateFrom && `from ${h.form.dateFrom}`,
+                    h.form.dateTo && `to ${h.form.dateTo}`,
+                    `max ${h.form.size}`,
+                  ].filter(Boolean);
+                  return (
+                    <li key={h.id} className="rounded-lg border border-line bg-surface p-4 transition-colors hover:border-line-strong">
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                        <div className="min-w-0">
+                          <div className="font-medium text-ink">{h.form.query || <span className="text-muted">(no keywords)</span>}</div>
+                          <div className="mt-0.5 text-xs text-muted">
+                            {h.summary.patents} patents · {h.summary.inventors} inventors · {SOURCE_LABEL[h.summary.source] || h.summary.source}
+                            {filters.length > 0 && <span className="text-faint"> · {filters.join(" · ")}</span>}
+                          </div>
+                          {chips.length > 0 && <div className="mt-1 font-mono text-[11px] text-faint">{chips.join(" · ")}</div>}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="tabular whitespace-nowrap text-[11px] text-faint">{new Date(h.at).toLocaleString()}</span>
+                          <button type="button" onClick={() => restoreSearch(h)} className={btnSecondary}>
+                            Open
+                          </button>
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </section>
         )}
@@ -866,6 +1015,13 @@ export default function PatentLedgerClient() {
                       </span>
                     </div>
                   ))}
+                  <div className="flex items-center justify-between">
+                    <span>AI disambiguation (Anthropic)</span>
+                    <span className={`flex items-center gap-1.5 text-xs ${available.anthropic ? "text-strong" : "text-faint"}`}>
+                      <Dot ok={available.anthropic} />
+                      {available.anthropic ? (settings.keys.anthropic ? "browser key" : "server key") : "off"}
+                    </span>
+                  </div>
                 </div>
                 <p className="mt-2 text-xs text-muted">
                   Server keys come from <code className="font-mono">.env.local</code> and never reach the browser. Keys typed below
@@ -927,7 +1083,14 @@ export default function PatentLedgerClient() {
                   <KeyInput label="People Data Labs API key" value={settings.keys.pdl} onChange={(v) => setSettings((s) => ({ ...s, keys: { ...s.keys, pdl: v } }))} />
                   <KeyInput label="Apify token" value={settings.keys.apify} onChange={(v) => setSettings((s) => ({ ...s, keys: { ...s.keys, apify: v } }))} />
                   <KeyInput label="Apollo API key" value={settings.keys.apollo} onChange={(v) => setSettings((s) => ({ ...s, keys: { ...s.keys, apollo: v } }))} />
+                  <KeyInput label="Anthropic API key (AI disambiguation)" value={settings.keys.anthropic} onChange={(v) => setSettings((s) => ({ ...s, keys: { ...s.keys, anthropic: v } }))} />
+                  <KeyInput label="GitHub token (optional, raises rate limit)" value={settings.keys.github} onChange={(v) => setSettings((s) => ({ ...s, keys: { ...s.keys, github: v } }))} />
                 </div>
+                <p className="mt-2 text-xs text-muted">
+                  With an Anthropic key, Enrich hands medium-confidence GitHub leads to a lightweight model
+                  (<code className="font-mono">claude-haiku-5-5</code>) to weigh what they have in common with the inventor. Without one,
+                  that step is simply skipped.
+                </p>
               </section>
 
               <details className="group">
@@ -971,7 +1134,7 @@ function InventorRow({
   patentsById,
   canEnrich,
   showLocation,
-  inLedger,
+  shortlistRow,
   searchQuery,
   onEnrich,
   handleState,
@@ -984,16 +1147,20 @@ function InventorRow({
   patentsById: Map<string, Patent>;
   canEnrich: boolean;
   showLocation: boolean;
-  inLedger: Set<string>;
+  shortlistRow?: LedgerRow;
   searchQuery: string;
   onEnrich: () => void;
   handleState?: HandleState;
   onFindHandles: () => void;
   onChoose: (i: number) => void;
-  onSave: (c: Candidate) => void;
+  onSave: (c?: Candidate) => void;
 }) {
   const [open, setOpen] = useState(false);
   const chosen = state?.result?.candidates[state.chosen ?? 0];
+  const inShortlist = !!shortlistRow;
+  // Already shortlisted without a LinkedIn, and Enrich has since found one → offer to attach it.
+  const canAttach = inShortlist && !!chosen?.linkedinUrl && shortlistRow?.linkedinUrl !== chosen.linkedinUrl;
+  const enrichBusy = state?.status === "loading" || handleState?.status === "loading";
   const brand = employerFromAssignee(inv.assignee, inv.fullName).brand;
   const manualSearch = `https://www.google.com/search?q=${encodeURIComponent(`site:linkedin.com/in "${inv.fullName}"${brand ? ` ${brand}` : ""}`)}`;
   // X-ray search: the broader site:linkedin.com (not just /in/ profiles) paired with the search
@@ -1041,33 +1208,33 @@ function InventorRow({
           </a>
           <button
             type="button"
-            disabled={!canEnrich || state?.status === "loading"}
+            disabled={!canEnrich || enrichBusy}
             onClick={onEnrich}
             className={btnEnrich}
-            title="Look up a LinkedIn profile with the enrichment providers"
+            title="Find a LinkedIn profile and surface social-handle leads (GitHub + searches)"
           >
-            {state?.status === "loading" ? "Enriching…" : state?.status === "done" || state?.status === "error" ? "Re-run Enrich" : "Enrich"}
+            {enrichBusy ? "Enriching…" : state?.status === "done" || state?.status === "error" ? "Re-run Enrich" : "Enrich"}
           </button>
-          <button
-            type="button"
-            disabled={handleState?.status === "loading"}
-            onClick={onFindHandles}
-            className={btnHandles}
-            title="Find GitHub and other profiles, plus searches to run (unverified leads)"
-          >
-            {handleState?.status === "loading" ? "Finding…" : handleState?.status === "done" || handleState?.status === "error" ? "Handles ↻" : "Handles"}
-          </button>
-          {chosen?.linkedinUrl && inLedger.has(chosen.linkedinUrl) ? (
-            <span className="inline-flex items-center gap-1 text-xs font-medium text-strong">✓ In ledger</span>
+          {inShortlist ? (
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-strong">✓ Shortlisted</span>
           ) : (
             <button
               type="button"
-              disabled={!chosen?.linkedinUrl}
-              onClick={() => chosen && onSave(chosen)}
+              onClick={() => onSave(chosen)}
               className={btnLedger}
-              title={chosen?.linkedinUrl ? "Add this LinkedIn match to the ledger" : "Run Enrich to find a LinkedIn profile first"}
+              title={chosen?.linkedinUrl ? "Add this inventor (with the LinkedIn match) to the shortlist" : "Add this inventor to the shortlist — you can attach a LinkedIn later"}
             >
-              Add to Ledger
+              Add to Shortlist
+            </button>
+          )}
+          {canAttach && (
+            <button
+              type="button"
+              onClick={() => onSave(chosen)}
+              className={btnGhost}
+              title="Attach this LinkedIn match to the shortlisted inventor"
+            >
+              Attach LinkedIn
             </button>
           )}
         </div>
@@ -1176,16 +1343,31 @@ function HandlesPanel({ state, onRetry }: { state: HandleState; onRetry: () => v
         Leads to check <span className="font-normal text-faint">— unverified; a shared name or handle may be a different person</span>
       </div>
       {r.github.length > 0 ? (
-        <div className="grid gap-1.5">
+        <div className="grid gap-2">
           {r.github.map((g) => (
-            <div key={g.username} className="flex flex-wrap items-center gap-2">
-              <ScoreBadge score={g.score} />
-              <a href={g.url} target="_blank" rel="noreferrer" className="font-medium text-accent hover:underline">
-                @{g.username}
-              </a>
-              <span className="text-[11px] text-faint">github</span>
-              {(g.name || g.company || g.location) && (
-                <span className="text-muted">{[g.name, g.company, g.location].filter(Boolean).join(" · ")}</span>
+            <div key={g.username} className="grid gap-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <ScoreBadge score={g.score} />
+                <a href={g.url} target="_blank" rel="noreferrer" className="font-medium text-accent hover:underline">
+                  @{g.username}
+                </a>
+                <span className="text-[11px] text-faint">github</span>
+                {(g.name || g.company || g.location) && (
+                  <span className="text-muted">{[g.name, g.company, g.location].filter(Boolean).join(" · ")}</span>
+                )}
+                {g.ai && <AiVerdictBadge ai={g.ai} />}
+              </div>
+              {g.ai && (g.ai.commonalities.length > 0 || g.ai.note) && (
+                <div className="pl-1 text-[11px] text-muted">
+                  {g.ai.commonalities.length > 0 ? (
+                    <>
+                      <span className="text-faint">In common:</span> {g.ai.commonalities.join(", ")}
+                    </>
+                  ) : (
+                    <span className="text-faint">No concrete signals in common.</span>
+                  )}
+                  {g.ai.note && <span className="text-faint"> — {g.ai.note}</span>}
+                </div>
               )}
             </div>
           ))}
@@ -1214,6 +1396,26 @@ function HandlesPanel({ state, onRetry }: { state: HandleState; onRetry: () => v
         </div>
       )}
     </div>
+  );
+}
+
+function AiVerdictBadge({ ai }: { ai: HandleAiVerdict }) {
+  const [label, cls] =
+    ai.verdict === "same"
+      ? ["AI: same person", "bg-strong-soft text-strong ring-strong/20"]
+      : ai.verdict === "likely"
+        ? ["AI: likely", "bg-likely-soft text-likely ring-likely/20"]
+        : ai.verdict === "different"
+          ? ["AI: different person", "bg-danger-soft text-danger ring-danger/20"]
+          : ["AI: unclear", "bg-check-soft text-check ring-check/20"];
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${cls}`}
+      title={`Lightweight-model review · confidence ${ai.confidence}/100${ai.note ? ` · ${ai.note}` : ""}`}
+    >
+      {label}
+      <span className="tabular font-mono">{ai.confidence}</span>
+    </span>
   );
 }
 

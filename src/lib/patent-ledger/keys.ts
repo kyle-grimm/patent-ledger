@@ -22,6 +22,7 @@ export function resolveKeys(request: Request): LedgerKeys {
         apollo: process.env.APOLLO_API_KEY,
         apify: process.env.APIFY_TOKEN,
         github: process.env.GITHUB_TOKEN,
+        anthropic: process.env.ANTHROPIC_API_KEY,
       }
     : {};
 
@@ -31,6 +32,7 @@ export function resolveKeys(request: Request): LedgerKeys {
     apollo: clean(fromHeader.apollo) || clean(fromEnv.apollo),
     apify: clean(fromHeader.apify) || clean(fromEnv.apify),
     github: clean(fromHeader.github) || clean(fromEnv.github),
+    anthropic: clean(fromHeader.anthropic) || clean(fromEnv.anthropic),
   };
 }
 
@@ -55,6 +57,7 @@ function parseHeader(raw: string | null): LedgerKeys {
       apollo: str(parsed.apollo),
       apify: str(parsed.apify),
       github: str(parsed.github),
+      anthropic: str(parsed.anthropic),
     };
   } catch {
     return {};

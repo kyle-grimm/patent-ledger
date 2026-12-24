@@ -18,6 +18,7 @@ export async function GET(request: Request) {
       apollo: !!keys.apollo,
       apify: !!keys.apify,
       patentsview: !!keys.patentsview,
+      anthropic: !!keys.anthropic,
     },
   });
 }

@@ -36,10 +36,12 @@ const env = {
   PATENT_LEDGER_APOLLO_BASE: MOCK,
   PATENT_LEDGER_APIFY_BASE: MOCK,
   PATENT_LEDGER_GITHUB_BASE: MOCK,
+  PATENT_LEDGER_ANTHROPIC_BASE: MOCK,
   // Login on, as on Vercel: user "tester" / "correct horse".
   PATENT_LEDGER_USERS: JSON.stringify({ tester: hashPassword("correct horse") }),
   PATENT_LEDGER_SESSION_SECRET: "smoke-test-session-secret-0123456789abcdef",
   PDL_API_KEY: "pdl-test-key",
+  ANTHROPIC_API_KEY: "anthropic-test-key",
   // Process env wins over .env.local: keep the real local keys and local trust out of the test.
   PATENT_LEDGER_TRUST_LOCAL: "0",
   APIFY_TOKEN: "",
@@ -225,6 +227,21 @@ try {
   r = await rawFetch(`${APP}/api/patent-ledger/handles`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ inventor: { firstName: "Maria", lastName: "Vance" } }) });
   check("handles: signed out → 401", r.status === 401);
 
+  // Handles + lightweight model: a medium-confidence GitHub lead (shared last name + initial only)
+  // is handed to the Anthropic step, which attaches a verdict. Server ANTHROPIC_API_KEY is used.
+  r = await fetch(`${APP}/api/patent-ledger/handles`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ inventor: { firstName: "Sam", lastName: "Rivera", city: "Austin", state: "TX", assignee: "Acme" }, searchQuery: "hardware" }),
+  });
+  const hai = await r.json();
+  const srivera = hai.github?.find((g) => g.username === "srivera");
+  check(
+    "handles: medium-confidence lead gets a lightweight-model verdict",
+    r.status === 200 && !!srivera && srivera.score >= 25 && srivera.score <= 69 && !!srivera.ai?.verdict && Array.isArray(srivera.ai.commonalities) && hai.attempts.some((a) => a.source === "anthropic" && a.status === "match"),
+    `score ${srivera?.score}, ai ${srivera?.ai?.verdict} (${srivera?.ai?.confidence})`,
+  );
+
   /* ── Browser: real page flow ── */
   const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox"] });
   const page = await browser.newPage();
@@ -283,20 +300,26 @@ try {
   check("ui: Apollo match shown", (await has("dele-okafor")) && text.includes("via apollo"));
   check("ui: Apify match shown", (await has("priya-shah-gfx")) && text.includes("via apify"));
 
-  // Save first match, then open the ledger tab and export CSV.
+  // Shortlist each inventor, then open the Shortlist tab and export CSV.
   const saved = await page.evaluate(() => {
-    const bs = [...document.querySelectorAll("button")].filter((x) => x.textContent.trim() === "Add to Ledger");
+    const bs = [...document.querySelectorAll("button")].filter((x) => x.textContent.trim() === "Add to Shortlist");
     bs.forEach((b) => b.click());
     return bs.length;
   });
   await sleep(300);
-  check("ui: three Add to Ledger buttons clicked", saved === 3, String(saved));
+  check("ui: three Add to Shortlist buttons clicked", saved === 3, String(saved));
   const ledgerRaw = await page.evaluate(() => localStorage.getItem("patent-ledger:ledger:v1"));
   const ledger = JSON.parse(ledgerRaw || "[]");
-  check("ui: ledger persisted to localStorage with patents attached", ledger.length === 3 && ledger.every((r) => r.linkedinUrl && r.patentIds.length >= 1), `${ledger.length} rows`);
+  check("ui: shortlist persisted to localStorage with patents attached", ledger.length === 3 && ledger.every((r) => r.linkedinUrl && r.patentIds.length >= 1 && r.inventorKey), `${ledger.length} rows`);
   await page.click('[data-tab="ledger"]');
   await page.waitForFunction(() => document.body.innerText.includes("Export CSV"));
-  check("ui: ledger tab lists the three saved rows", (await page.evaluate(() => document.querySelectorAll("tbody tr").length)) === 3);
+  check("ui: shortlist tab lists the three saved rows", (await page.evaluate(() => document.querySelectorAll("tbody tr").length)) === 3);
+
+  // Search History tab: the earlier Search patents run is remembered, session-only.
+  await page.click('[data-tab="history"]');
+  await page.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Open"), { timeout: 10000 }).catch(() => {});
+  const historyRows = await page.evaluate(() => document.querySelectorAll("section ul > li").length);
+  check("ui: search history lists at least one past search with an Open action", historyRows >= 1, String(historyRows));
   await page.screenshot({ path: join(tmpdir(), "patent-ledger-smoke.png"), fullPage: true });
   check("ui: no page errors", pageErrors.length === 0, pageErrors.join(" | "));
   await browser.close();
