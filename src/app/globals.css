@@ -52,3 +52,21 @@ body {
 .tabular {
   font-variant-numeric: tabular-nums;
 }
+
+/* Animated ellipsis for the "Searching…" button label — the dots pulse in turn to show progress. */
+@keyframes searching-dot {
+  0%, 80%, 100% { opacity: 0.25; }
+  40% { opacity: 1; }
+}
+.searching-dots {
+  letter-spacing: 0.08em;
+}
+.searching-dots > span {
+  animation: searching-dot 1.4s infinite ease-in-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .searching-dots > span {
+    animation: none;
+    opacity: 1;
+  }
+}

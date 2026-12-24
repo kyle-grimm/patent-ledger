@@ -36,23 +36,21 @@ const DEFAULT_SETTINGS: Settings = {
 
 const PROVIDER_LABEL: Record<EnrichProvider, string> = { pdl: "People Data Labs", apollo: "Apollo", apify: "Apify" };
 
-/** Electrical-engineering CPC presets, sent to Google Patents as CPC= filters. */
+/**
+ * CPC presets shown as Technology-class chips, sent to the upstreams as CPC= filters.
+ * Tuned for the dielectric-waveguide / mmWave datacenter-interconnect space (Point2's e-Tube
+ * and the copper and optical interconnects it competes with). Codes checked against the CPC
+ * scheme and against real Point2 e-Tube filings (e.g. EP4404500A1 is classified H01P5/107).
+ */
 const CPC_PRESETS: { label: string; codes: string[] }[] = [
-  { label: "VR / AR headsets", codes: ["G02B27/01"] },
-  { label: "Display driving", codes: ["G09G3", "G09G5"] },
-  { label: "Stereoscopic 3D", codes: ["H04N13"] },
-  { label: "OLED", codes: ["H10K59", "H10K50"] },
-  { label: "LCD", codes: ["G02F1/13"] },
-  { label: "LED / micro-LED", codes: ["H01L33", "H10H20"] },
-  { label: "Optics & waveguides", codes: ["G02B6", "G02B27/00"] },
-  { label: "Eye tracking & gesture", codes: ["G06F3/01"] },
-  { label: "Image sensors", codes: ["H04N25", "H01L27/146"] },
-  { label: "Semiconductors", codes: ["H01L"] },
-  { label: "Antennas", codes: ["H01Q"] },
-  { label: "RF", codes: ["H03F", "H04B1"] },
-  { label: "Power conversion", codes: ["H02M"] },
-  { label: "Batteries", codes: ["H01M10"] },
-  { label: "Neural-net hardware", codes: ["G06N3"] },
+  { label: "Dielectric waveguides", codes: ["H01P3/16", "H01P3/165", "H01P11/006"] },
+  { label: "Waveguide ↔ line transitions", codes: ["H01P5/08", "H01P5/107"] },
+  { label: "Waveguides & RF lines", codes: ["H01P"] },
+  { label: "RF / mmWave transceivers", codes: ["H04B1", "H03F"] },
+  { label: "Optical interconnects / CPO", codes: ["H04B10", "G02B6/42"] },
+  { label: "High-speed data cables (AEC)", codes: ["H01B11", "H04L25/03"] },
+  { label: "Semiconductors (RFIC / CMOS)", codes: ["H01L"] },
+  { label: "Connectors (OSFP / pluggables)", codes: ["H01R"] },
 ];
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -153,9 +151,9 @@ export default function PatentLedgerClient() {
   const [server, setServer] = useState<ServerStatus | null>(null);
 
   // search form
-  const [query, setQuery] = useState("high resolution display virtual reality");
+  const [query, setQuery] = useState("RF AND dielectric AND waveguide");
   const [mode, setMode] = useState<"all" | "any">("all");
-  const [presets, setPresets] = useState<string[]>([]);
+  const [presets, setPresets] = useState<string[]>(["Dielectric waveguides", "Waveguide ↔ line transitions"]);
   const [customCpc, setCustomCpc] = useState("");
   const [assignee, setAssignee] = useState("");
   const [dateFrom, setDateFrom] = useState("2018-01-01");
@@ -461,7 +459,18 @@ export default function PatentLedgerClient() {
                   ]}
                 />
                 <button type="submit" disabled={searching} className={`${btnPrimary} h-11 px-5`}>
-                  {searching ? "Searching…" : "Search patents"}
+                  {searching ? (
+                    <span className="inline-flex items-baseline">
+                      Searching
+                      <span className="searching-dots" aria-hidden="true">
+                        <span style={{ animationDelay: "0ms" }}>.</span>
+                        <span style={{ animationDelay: "160ms" }}>.</span>
+                        <span style={{ animationDelay: "320ms" }}>.</span>
+                      </span>
+                    </span>
+                  ) : (
+                    "Search patents"
+                  )}
                 </button>
               </div>
             </div>
